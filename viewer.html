@@ -642,13 +642,14 @@
             font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, monospace;
             font-variant-numeric: tabular-nums;
             color: #94a3b8;
-            min-width: 42px;
+            min-width: 44px;
             text-align: center;
             font-weight: 600;
         }
 
         .clip-scrubber {
             flex: 1;
+            min-width: 0;
             -webkit-appearance: none;
             appearance: none;
             height: 6px;
@@ -657,6 +658,7 @@
             outline: none;
             cursor: pointer;
             position: relative;
+            touch-action: none;
         }
 
         .clip-scrubber::-webkit-slider-thumb {
@@ -702,7 +704,7 @@
             }
             .clip-time-display {
                 font-size: 0.78rem;
-                min-width: 36px;
+                min-width: 40px;
             }
         }
 
@@ -1084,6 +1086,7 @@
         }
 
         let activeYtPlayer = null;
+        let isYtPlayerReady = false;
         let pendingYtInit = null;
         let clipProgressTimer = null;
         let isClipPlaying = false;
@@ -1092,6 +1095,38 @@
         let currentClipStart = 0;
         let currentClipEnd = 0;
         let currentIsClipped = false;
+        let seekLockTarget = null;
+        let seekLockUntil = 0;
+
+        function lockSeek(target) {
+            seekLockTarget = target;
+            seekLockUntil = Date.now() + 1500;
+        }
+
+        function acceptReportedTime(cur) {
+            if (isNaN(cur) || cur < (currentClipStart - 1)) return false;
+
+            if (seekLockTarget !== null) {
+                if (Date.now() < seekLockUntil) {
+                    if (Math.abs(cur - seekLockTarget) <= 1.2) {
+                        seekLockTarget = null;
+                        seekLockUntil = 0;
+                    } else {
+                        return false;
+                    }
+                } else {
+                    seekLockTarget = null;
+                    seekLockUntil = 0;
+                }
+            }
+
+            // Prevent tiny backward jitter (< 1.5s) from stale YouTube samples during playback
+            if (isClipPlaying && cur < clipCurrentTime && (clipCurrentTime - cur) < 1.5) {
+                return false;
+            }
+
+            return true;
+        }
 
         function clearClipTimer() {
             if (clipProgressTimer) {
@@ -1124,7 +1159,7 @@
 
         function sendYtCommand(func, args) {
             let executed = false;
-            if (activeYtPlayer && typeof activeYtPlayer[func] === 'function') {
+            if (isYtPlayerReady && activeYtPlayer && typeof activeYtPlayer[func] === 'function') {
                 try {
                     if (Array.isArray(args)) {
                         activeYtPlayer[func](...args);
@@ -1137,7 +1172,7 @@
                 } catch (e) {}
             }
 
-            // Fallback to raw postMessage only if activeYtPlayer wrapper is not available
+            // Fallback to raw postMessage only if activeYtPlayer wrapper is not ready/available
             if (!executed) {
                 const iframe = document.getElementById('ytPlayer');
                 if (iframe && iframe.contentWindow) {
@@ -1184,10 +1219,13 @@
                     clearClipTimer();
                 }
             } else if (state === 0) { // ENDED
-                clearClipTimer();
-                sendYtCommand('seekTo', [startTime || 0, true]);
-                sendYtCommand('pauseVideo');
-                updateClipUIOnEnd(startTime, endTime);
+                if (isClipPlaying || clipCurrentTime > (startTime || 0)) {
+                    clearClipTimer();
+                    lockSeek(startTime || 0);
+                    sendYtCommand('seekTo', [startTime || 0, true]);
+                    sendYtCommand('pauseVideo');
+                    updateClipUIOnEnd(startTime, endTime);
+                }
             }
         }
 
@@ -1201,11 +1239,12 @@
                     return;
                 }
 
-                if (activeYtPlayer && typeof activeYtPlayer.getCurrentTime === 'function') {
+                if (isUserScrubbing) return;
+
+                if (isYtPlayerReady && activeYtPlayer && typeof activeYtPlayer.getCurrentTime === 'function') {
                     try {
                         const cur = activeYtPlayer.getCurrentTime();
-                        // Ignore un-seeked initial times below startTime
-                        if (!isNaN(cur) && cur >= (startTime - 1)) {
+                        if (acceptReportedTime(cur)) {
                             clipCurrentTime = cur;
                         }
                     } catch (e) {}
@@ -1213,6 +1252,7 @@
 
                 if (currentIsClipped && endTime > startTime && clipCurrentTime >= endTime) {
                     clearClipTimer();
+                    lockSeek(startTime || 0);
                     sendYtCommand('seekTo', [startTime || 0, true]);
                     sendYtCommand('pauseVideo');
                     updateClipUIOnEnd(startTime, endTime);
@@ -1235,9 +1275,10 @@
                     if (typeof data.info.playerState !== 'undefined') {
                         handleClipStateChange(data.info.playerState, currentClipStart, currentClipEnd);
                     }
-                    if (typeof data.info.currentTime !== 'undefined') {
+                    // Only use infoDelivery.currentTime as fallback when YT.Player API isn't driving the ticker
+                    if (typeof data.info.currentTime !== 'undefined' && (!isYtPlayerReady || !activeYtPlayer)) {
                         const cur = data.info.currentTime;
-                        if (!isNaN(cur) && cur >= (currentClipStart - 1)) {
+                        if (!isUserScrubbing && acceptReportedTime(cur)) {
                             clipCurrentTime = cur;
                             updateClipTimeUI(cur, currentClipStart, currentClipEnd);
                         }
@@ -1275,6 +1316,7 @@
                 } else {
                     if (clipCurrentTime >= endTime || clipCurrentTime < startTime) {
                         clipCurrentTime = startTime;
+                        lockSeek(startTime || 0);
                         sendYtCommand('seekTo', [startTime || 0, true]);
                     }
                     sendYtCommand('playVideo');
@@ -1308,13 +1350,16 @@
                 const elapsed = parseFloat(scrubber.value) || 0;
                 const target = startTime + elapsed;
                 clipCurrentTime = target;
+                lockSeek(target);
                 sendYtCommand('seekTo', [target, true]);
                 updateScrubberVisuals(elapsed);
             };
 
             scrubber.onchange = commitSeek;
             scrubber.addEventListener('pointerup', commitSeek);
+            scrubber.addEventListener('pointercancel', commitSeek);
             scrubber.addEventListener('touchend', commitSeek);
+            scrubber.addEventListener('touchcancel', commitSeek);
             scrubber.addEventListener('mouseup', commitSeek);
 
             let isMuted = false;
@@ -1333,12 +1378,11 @@
                 fsBtn.onclick = function() {
                     const iframe = document.getElementById('ytPlayer');
                     if (!iframe) return;
-                    if (iframe.requestFullscreen) {
-                        iframe.requestFullscreen();
-                    } else if (iframe.webkitRequestFullscreen) {
-                        iframe.webkitRequestFullscreen();
-                    } else if (iframe.msRequestFullscreen) {
-                        iframe.msRequestFullscreen();
+                    const req = iframe.requestFullscreen || iframe.webkitRequestFullscreen || iframe.msRequestFullscreen;
+                    if (typeof req === 'function') {
+                        try {
+                            Promise.resolve(req.call(iframe)).catch(() => {});
+                        } catch (e) {}
                     }
                 };
             }
@@ -1357,6 +1401,9 @@
             currentClipEnd = endTime || 0;
             clipCurrentTime = startTime || 0;
             isClipPlaying = false;
+            isYtPlayerReady = false;
+            seekLockTarget = null;
+            seekLockUntil = 0;
             clearClipTimer();
 
             const bindPlayer = () => {
@@ -1366,6 +1413,18 @@
                 try {
                     activeYtPlayer = new YT.Player('ytPlayer', {
                         events: {
+                            'onReady': function() {
+                                isYtPlayerReady = true;
+                                if (currentIsClipped && activeYtPlayer && typeof activeYtPlayer.isMuted === 'function') {
+                                    try {
+                                        const muted = activeYtPlayer.isMuted();
+                                        const volOn = document.getElementById('clipVolOn');
+                                        const volOff = document.getElementById('clipVolOff');
+                                        if (volOn) volOn.style.display = muted ? 'none' : 'block';
+                                        if (volOff) volOff.style.display = muted ? 'block' : 'none';
+                                    } catch (e) {}
+                                }
+                            },
                             'onStateChange': function(event) {
                                 if (currentIsClipped) {
                                     handleClipStateChange(event.data, startTime, endTime);
