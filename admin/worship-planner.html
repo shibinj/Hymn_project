@@ -917,6 +917,103 @@
             return pool[Math.floor(Math.random() * pool.length)];
         }
 
+        function isChristmasDay(dateStr) {
+            if (!dateStr) return false;
+            const ymd = dateStr.includes('T') ? dateStr.split('T')[0] : dateStr;
+            return ymd.endsWith('-12-25');
+        }
+
+        function getChristmasSongPool() {
+            return hymns.filter(s => s.cat && s.cat.includes('Christmas Songs'));
+        }
+
+        function wasUsedInLastYearChristmas(songNum, dateStr) {
+            if (!dateStr || !serviceHistory || serviceHistory.length === 0) return false;
+            const ymd = dateStr.includes('T') ? dateStr.split('T')[0] : dateStr;
+            const targetYear = parseInt(ymd.slice(0, 4), 10);
+            if (isNaN(targetYear)) return false;
+            const prevIdx = findServiceByDate(`${targetYear - 1}-12-25`);
+            if (prevIdx === -1) return false;
+            const prevService = serviceHistory[prevIdx];
+            if (!prevService || prevService.confirmed === false || !prevService.songs) return false;
+            return prevService.songs.some(s => isSameSong(songNum, 'opening', 'Kristheeya Keerthanangal', s));
+        }
+
+        function pickChristmasSong(category, dateStr, excludeNumbers = [], existingSelectedNumbers = []) {
+            const christmasPool = getChristmasSongPool();
+            if (christmasPool.length === 0) return null;
+            const excludeSet = new Set([...excludeNumbers, ...existingSelectedNumbers]);
+
+            // 1. Exclude last year's Christmas songs AND last 2 months
+            const preferred = christmasPool.filter(s =>
+                !excludeSet.has(s.number) &&
+                !wasUsedInLastYearChristmas(s.number, dateStr) &&
+                !wasRecentlyUsed(s.number, category, 'Kristheeya Keerthanangal')
+            );
+            if (preferred.length > 0) {
+                return pickWeightedCandidate(preferred, category);
+            }
+
+            // 2. Relax 2-month check, still exclude last year's Christmas songs
+            const noLastYear = christmasPool.filter(s =>
+                !excludeSet.has(s.number) &&
+                !wasUsedInLastYearChristmas(s.number, dateStr)
+            );
+            if (noLastYear.length > 0) {
+                return pickWeightedCandidate(noLastYear, category);
+            }
+
+            // 3. Fallback within Christmas Songs only
+            const relaxed = christmasPool.filter(s => !excludeSet.has(s.number));
+            if (relaxed.length > 0) {
+                return pickWeightedCandidate(relaxed, category);
+            }
+
+            return christmasPool[0] || null;
+        }
+
+        function pickChristmasQurbanaSong(category, themeStr, dateStr, excludeNumbers = [], existingSelectedNumbers = []) {
+            const qurbanaPool = hymns.filter(s => categories.qurbana.includes(s.number));
+            if (qurbanaPool.length === 0) return null;
+            const excludeSet = new Set([...excludeNumbers, ...existingSelectedNumbers]);
+            const ctx = getThemeContext(themeStr);
+
+            // Exclude off-season liturgical hymns from Qurbana on Christmas Day
+            const excludedCats = new Set(['Passion Week', 'Resurrection', 'Repentance']);
+            const suitablePool = qurbanaPool.filter(s => !(s.cat && s.cat.some(c => excludedCats.has(c))));
+            const workingPool = suitablePool.length > 0 ? suitablePool : qurbanaPool;
+
+            // Closest theme-matching categories within the Qurbana list for Christmas (Emmanuel / Incarnated Word / Salvation / Communion)
+            const xmasPrimaryCats = new Set([
+                'Christmas Songs', 'Word of God', 'Bliss of Salvation', 'Hope', 'Holy Communion',
+                ...ctx.categories
+            ]);
+            const themeMatches = workingPool.filter(s =>
+                (s.cat && s.cat.some(c => xmasPrimaryCats.has(c))) ||
+                songMatchesThemeKeywords(s, ctx.keywords)
+            );
+
+            const pickFrom = (pool, checkLastYear, checkRecent) => pool.filter(s =>
+                !excludeSet.has(s.number) &&
+                (!checkLastYear || !wasUsedInLastYearChristmas(s.number, dateStr)) &&
+                (!checkRecent || !wasRecentlyUsed(s.number, category, 'Kristheeya Keerthanangal'))
+            );
+
+            const tiers = [
+                pickFrom(themeMatches, true, true),
+                pickFrom(themeMatches, true, false),
+                pickFrom(workingPool, true, true),
+                pickFrom(workingPool, true, false),
+                pickFrom(themeMatches, false, false),
+                pickFrom(workingPool, false, false)
+            ];
+
+            for (const tier of tiers) {
+                if (tier.length > 0) return pickWeightedCandidate(tier, category);
+            }
+            return workingPool[0] || null;
+        }
+
         function pickThemedSong(category, themeStr, excludeNumbers = [], existingSelectedNumbers = []) {
             const ctx = getThemeContext(themeStr);
             const excludeSet = new Set([...excludeNumbers, ...existingSelectedNumbers]);
@@ -1098,11 +1195,16 @@
                         }
                     }
                 } else if (savedSong.category === 'offertory') {
-                    for (const [collName, songs] of Object.entries(conventions)) {
-                        song = songs.find(s => s.number == savedSong.number);
-                        if (song) { collection = collName; break; }
+                    if (savedSong.collection === 'Kristheeya Keerthanangal') {
+                        song = hymns.find(s => s.number == savedSong.number);
+                        collection = 'Kristheeya Keerthanangal';
+                    } else {
+                        for (const [collName, songs] of Object.entries(conventions)) {
+                            song = songs.find(s => s.number == savedSong.number);
+                            if (song) { collection = collName; break; }
+                        }
+                        if (!song) { song = hymns.find(s => s.number == savedSong.number); collection = 'Kristheeya Keerthanangal'; }
                     }
-                    if (!song) { song = hymns.find(s => s.number == savedSong.number); collection = 'Kristheeya Keerthanangal'; }
                 } else if (savedSong.category === 'doxology') {
                     song = hymns.find(s => s.number == savedSong.number);
                     collection = 'Doxology';
@@ -1174,8 +1276,9 @@
             }
 
             const theme = document.getElementById('serviceTheme')?.value?.trim() || '';
+            const isXmas = isChristmasDay(selectedDateStr);
             const offertoryPref = document.getElementById('offertoryConvention').value;
-            const offertoryConvention = getOffertoryConvention(offertoryPref);
+            const offertoryConvention = isXmas ? 'Kristheeya Keerthanangal' : getOffertoryConvention(offertoryPref);
 
             // Previous songs currently displayed on screen — strictly exclude each from its slot so ALL songs rotate
             const prevOpening = window.currentService ? window.currentService[0]?.song?.number : null;
@@ -1188,29 +1291,45 @@
 
             const chosenInPlan = [];
 
-            const openingSong = pickThemedSong('opening', theme, prevOpening ? [prevOpening] : [], chosenInPlan);
+            const openingSong = isXmas
+                ? pickChristmasSong('opening', selectedDateStr, prevOpening ? [prevOpening] : [], chosenInPlan)
+                : pickThemedSong('opening', theme, prevOpening ? [prevOpening] : [], chosenInPlan);
             if (openingSong) chosenInPlan.push(openingSong.number);
 
-            const bibleSong = pickThemedSong('bibleReading', theme, prevBible ? [prevBible] : [], chosenInPlan);
+            const bibleSong = isXmas
+                ? null
+                : pickThemedSong('bibleReading', theme, prevBible ? [prevBible] : [], chosenInPlan);
             if (bibleSong) chosenInPlan.push(bibleSong.number);
 
             const celebrationSong = pickCelebrationSong(prevCelebration ? [prevCelebration] : []);
             if (celebrationSong) chosenInPlan.push(celebrationSong.number);
 
-            const offertorySong = pickOffertorySong(offertoryConvention, theme, prevOffertory ? [prevOffertory] : []);
+            const offertorySong = isXmas
+                ? pickChristmasSong('offertory', selectedDateStr, prevOffertory ? [prevOffertory] : [], chosenInPlan)
+                : pickOffertorySong(offertoryConvention, theme, prevOffertory ? [prevOffertory] : []);
             if (offertorySong) chosenInPlan.push(offertorySong.number);
 
-            const qurbana1Song = pickThemedSong('qurbana1', theme, prevQurbana1 ? [prevQurbana1] : [], chosenInPlan);
+            const qurbana1Song = isXmas
+                ? pickChristmasQurbanaSong('qurbana1', theme, selectedDateStr, prevQurbana1 ? [prevQurbana1] : [], chosenInPlan)
+                : pickThemedSong('qurbana1', theme, prevQurbana1 ? [prevQurbana1] : [], chosenInPlan);
             if (qurbana1Song) chosenInPlan.push(qurbana1Song.number);
 
-            const qurbana2Song = pickThemedSong('qurbana2', theme, prevQurbana2 ? [prevQurbana2] : [], chosenInPlan);
+            const qurbana2Song = isXmas
+                ? pickChristmasQurbanaSong('qurbana2', theme, selectedDateStr, prevQurbana2 ? [prevQurbana2] : [], chosenInPlan)
+                : pickThemedSong('qurbana2', theme, prevQurbana2 ? [prevQurbana2] : [], chosenInPlan);
             if (qurbana2Song) chosenInPlan.push(qurbana2Song.number);
 
             const doxologySong = pickDoxologySong(prevDoxology ? [prevDoxology] : []);
 
             window.currentService = [
                 { title: '1. Opening Hymn', song: openingSong, collection: 'Kristheeya Keerthanangal', category: 'opening' },
-                { title: '2. Song for Bible Reading', song: bibleSong, collection: 'Kristheeya Keerthanangal', category: 'bibleReading' },
+                {
+                    title: isXmas ? '2. Song for Bible Reading (Not Used on Christmas Day)' : '2. Song for Bible Reading',
+                    song: bibleSong,
+                    collection: 'Kristheeya Keerthanangal',
+                    category: 'bibleReading',
+                    ...(isXmas && { optional: true })
+                },
                 { title: '3. Birthday/Anniversary Song', song: celebrationSong, collection: 'Birthday/Anniversary', category: 'celebration' },
                 { title: '4. Offertory Song', song: offertorySong, collection: offertoryConvention, category: 'offertory' },
                 { title: '5. Holy Qurbana - Song 1', song: qurbana1Song, collection: 'Kristheeya Keerthanangal', category: 'qurbana1' },
@@ -1226,6 +1345,8 @@
             if (!window.currentService || !window.currentService[index]) return;
             const item = window.currentService[index];
             const currentSongNum = item.song ? item.song.number : null;
+            const selectedDateStr = document.getElementById('serviceDate')?.value || '';
+            const isXmas = isChristmasDay(selectedDateStr);
             const theme = document.getElementById('serviceTheme')?.value?.trim() || '';
             const offertoryPref = document.getElementById('offertoryConvention')?.value || 'alternate';
 
@@ -1238,7 +1359,9 @@
             let collection = item.collection;
 
             if (item.category === 'opening') {
-                newSong = pickThemedSong('opening', theme, [currentSongNum], otherSelected);
+                newSong = isXmas
+                    ? pickChristmasSong('opening', selectedDateStr, [currentSongNum], otherSelected)
+                    : pickThemedSong('opening', theme, [currentSongNum], otherSelected);
                 collection = 'Kristheeya Keerthanangal';
             } else if (item.category === 'bibleReading') {
                 newSong = pickThemedSong('bibleReading', theme, [currentSongNum], otherSelected);
@@ -1247,14 +1370,21 @@
                 newSong = pickCelebrationSong([currentSongNum]);
                 collection = 'Birthday/Anniversary';
             } else if (item.category === 'offertory') {
-                let coll = item.collection;
-                if (!conventions[coll]) {
-                    coll = getOffertoryConvention(offertoryPref);
+                if (isXmas) {
+                    newSong = pickChristmasSong('offertory', selectedDateStr, [currentSongNum], otherSelected);
+                    collection = 'Kristheeya Keerthanangal';
+                } else {
+                    let coll = item.collection;
+                    if (!conventions[coll]) {
+                        coll = getOffertoryConvention(offertoryPref);
+                    }
+                    newSong = pickOffertorySong(coll, theme, [currentSongNum]);
+                    collection = coll;
                 }
-                newSong = pickOffertorySong(coll, theme, [currentSongNum]);
-                collection = coll;
             } else if (item.category === 'qurbana1' || item.category === 'qurbana2' || item.category === 'qurbana3') {
-                newSong = pickThemedSong(item.category, theme, [currentSongNum], otherSelected);
+                newSong = isXmas
+                    ? pickChristmasQurbanaSong(item.category, theme, selectedDateStr, [currentSongNum], otherSelected)
+                    : pickThemedSong(item.category, theme, [currentSongNum], otherSelected);
                 collection = 'Kristheeya Keerthanangal';
             } else if (item.category === 'doxology') {
                 newSong = pickDoxologySong([currentSongNum]);
@@ -1519,8 +1649,13 @@
                     }
                 }
                 
+                const selectedDateStr = document.getElementById('serviceDate')?.value || '';
+                const isLastYearXmas = isChristmasDay(selectedDateStr) &&
+                    ['opening', 'offertory', 'qurbana1', 'qurbana2', 'qurbana3'].includes(item.category) &&
+                    wasUsedInLastYearChristmas(item.song.number, selectedDateStr);
                 const recentWarning = wasRecentlyUsed(item.song.number, item.category, item.collection) ? 
-                    '<div class="warning-chip">⚠️ Used in last 2 months</div>' : '';
+                    '<div class="warning-chip">⚠️ Used in last 2 months</div>' :
+                    (isLastYearXmas ? '<div class="warning-chip">⚠️ Used last Christmas</div>' : '');
 
                 const rerollButton = (!item.optional || item.song) ? `
                     <button onclick="rerollSingleSong(${index})" class="reroll-pill-btn" title="Rotate this song suggestion">
