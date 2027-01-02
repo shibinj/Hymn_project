@@ -1138,14 +1138,19 @@
                 const year = new Date().getFullYear();
                 const lastSaved = serviceHistory
                     .flatMap(s => s.songs || [])
-                    .find(s => s.category === 'offertory' && s.collection);
+                    .find(s => s.category === 'offertory' && s.collection && (s.collection.startsWith('maramon') || s.collection.startsWith('kottarakara')));
                 if (lastSaved) {
                     lastConvention = lastSaved.collection.startsWith('maramon') ? 'maramon' : 'kottarakara';
                 }
                 lastConvention = lastConvention === 'kottarakara' ? 'maramon' : 'kottarakara';
                 let convention = `${lastConvention}-${year}`;
                 if (!conventions[convention]) {
-                    convention = `${lastConvention}-2025`;
+                    const availableYears = Object.keys(conventions)
+                        .filter(k => k.startsWith(`${lastConvention}-`) && Array.isArray(conventions[k]) && conventions[k].length > 0)
+                        .map(k => parseInt(k.slice(lastConvention.length + 1), 10))
+                        .filter(y => !isNaN(y) && y <= year)
+                        .sort((a, b) => b - a);
+                    convention = availableYears.length > 0 ? `${lastConvention}-${availableYears[0]}` : `${lastConvention}-2026`;
                 }
                 return convention;
             }
@@ -2075,7 +2080,7 @@
             // Firestore data is loaded by onAuthStateChanged above (for all users, signed-in or not)
         });
 
-        // Weekly themes for 2026 (add more years as needed)
+        // Weekly themes by year (add more years as needed)
         const weeklyThemes = {
             '2026': {
                 // Specific dates (holidays, special services) - checked first
@@ -2139,6 +2144,69 @@
                     { start: '2026-12-13', theme: 'Embracing God\'s plan' },
                     { start: '2026-12-20', theme: 'Incarnated Word' },
                     { start: '2026-12-27', theme: 'The Glorious appearance of our Lord' },
+                ]
+            },
+            '2027': {
+                // Specific dates (holidays, special services) - checked first
+                exact: [
+                    { date: '2027-03-25', theme: 'Maundy Thursday' },
+                    { date: '2027-03-26', theme: 'Good Friday' },
+                    { date: '2027-03-28', theme: 'Resurrection: The Triumph of over death ( Easter )' },
+                    { date: '2027-12-25', theme: 'Christmas' },
+                ],
+                // Weekly themes (Sunday-Saturday)
+                weekly: [
+                    { start: '2027-01-03', theme: 'Commission for universal mission' },
+                    { start: '2027-01-10', theme: 'Kingdom Fellowship: Forgiveness and Reconciliation' },
+                    { start: '2027-01-17', theme: 'Living as Christ\'s Representative' },
+                    { start: '2027-01-24', theme: 'Unity for Justice and Peace' },
+                    { start: '2027-01-31', theme: 'Journey of Faith' },
+                    { start: '2027-02-07', theme: 'Jesus who transforms the Creation' },
+                    { start: '2027-02-14', theme: 'Jesus who embraces the Untouchables' },
+                    { start: '2027-02-21', theme: 'Jesus who forgives sins and heals' },
+                    { start: '2027-02-28', theme: 'Jesus who transcends the Boundaries' },
+                    { start: '2027-03-07', theme: 'Jesus who straightens the bent ones' },
+                    { start: '2027-03-14', theme: 'New vision to be in the way of the Cross' },
+                    { start: '2027-03-21', theme: 'Recognising Christ as King of Peace' },
+                    { start: '2027-04-04', theme: 'From Doubt to Doxology' },
+                    { start: '2027-04-11', theme: 'Risen Lord who Reinstates the stumbled' },
+                    { start: '2027-04-18', theme: 'Recognition of the table' },
+                    { start: '2027-04-25', theme: 'Discipleship and single minded following' },
+                    { start: '2027-05-02', theme: 'Remember the poor' },
+                    { start: '2027-05-09', theme: 'Await the Holy Spirit' },
+                    { start: '2027-05-16', theme: 'From fear to faith declaration' },
+                    { start: '2027-05-23', theme: 'Trinity: Mould for church life' },
+                    { start: '2027-05-30', theme: 'Melodies of Faith of the redeemed ( DSMC Sunday )' },
+                    { start: '2027-06-06', theme: 'Rooted in Christ, Growing in wisdom' },
+                    { start: '2027-06-13', theme: 'New features in creation care' },
+                    { start: '2027-06-20', theme: 'Marks of Discipleship: Fidelity and fruitfulness' },
+                    { start: '2027-06-27', theme: 'Sacrament of Anointing the sick' },
+                    { start: '2027-07-04', theme: 'Tithe offering Sunday' },
+                    { start: '2027-07-11', theme: 'Ordained ministry: call to sacrificial care' },
+                    { start: '2027-07-18', theme: 'People of God: Partakers of Apostolic Mission' },
+                    { start: '2027-07-25', theme: 'Sacrament of Anointing the sick' },
+                    { start: '2027-08-01', theme: 'Transformed to transform' },
+                    { start: '2027-08-08', theme: 'Holy qurbana: Life giving table' },
+                    { start: '2027-08-15', theme: 'call to perpetual church reformation' },
+                    { start: '2027-08-22', theme: 'regaining the human dignity' },
+                    { start: '2027-08-29', theme: 'Baptism: New birth in Christ' },
+                    { start: '2027-09-05', theme: 'New mode of education: complementary learning' },
+                    { start: '2027-09-12', theme: 'Women of faith: called and commissioned' },
+                    { start: '2027-09-19', theme: 'Faith that binds generations together' },
+                    { start: '2027-09-26', theme: 'Building a Christ centered marriage' },
+                    { start: '2027-10-03', theme: 'Voluntary Evangelist\'s association Sunday' },
+                    { start: '2027-10-10', theme: 'Church: a sanctuary of love and inclusion' },
+                    { start: '2027-10-17', theme: 'influencers of light' },
+                    { start: '2027-10-24', theme: 'Christian family dedication Sunday' },
+                    { start: '2027-10-31', theme: 'journey of faith' },
+                    { start: '2027-11-07', theme: 'Children: Divine workmanship' },
+                    { start: '2027-11-14', theme: 'unity: Knit together in Christ\'s love' },
+                    { start: '2027-11-21', theme: 'threshold to the new way' },
+                    { start: '2027-11-28', theme: 'Down of the new creation' },
+                    { start: '2027-12-05', theme: 'Proclamation of good news' },
+                    { start: '2027-12-12', theme: 'Renaming the future' },
+                    { start: '2027-12-19', theme: 'Fearless Faith partner' },
+                    { start: '2027-12-26', theme: 'Our lord is coming' },
                 ]
             }
         };
