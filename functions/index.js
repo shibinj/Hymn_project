@@ -8,6 +8,44 @@ const fs = require("fs");
 setGlobalOptions({ maxInstances: 10 });
 
 const GEMINI_API_KEY = defineSecret("GEMINI_API_KEY");
+const GITHUB_TOKEN = defineSecret("GITHUB_TOKEN");
+
+const GH_REPO = "shibinj/Hymn_project";
+const FEEDBACK_LABEL = "user-feedback";
+const feedbackRateMap = new Map();
+
+function checkFeedbackRateLimit(ip) {
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const maxRequests = 5;
+  const timestamps = (feedbackRateMap.get(ip) || []).filter((t) => now - t < windowMs);
+  if (timestamps.length >= maxRequests) return false;
+  timestamps.push(now);
+  feedbackRateMap.set(ip, timestamps);
+  return true;
+}
+
+function getFeedbackLabels(type) {
+  const map = {
+    bug: [FEEDBACK_LABEL, "bug"],
+    lyrics: [FEEDBACK_LABEL, "lyrics"],
+    feature: [FEEDBACK_LABEL, "enhancement"],
+    admin: [FEEDBACK_LABEL, "admin", "bug"],
+    feedback: [FEEDBACK_LABEL, "feedback"],
+  };
+  return map[type] || [FEEDBACK_LABEL, "feedback"];
+}
+
+function getTypeLabel(type) {
+  const map = {
+    bug: "Bug Report",
+    lyrics: "Lyrics / Song Issue",
+    feature: "Feature Request",
+    admin: "Admin Portal Issue",
+    feedback: "General Feedback",
+  };
+  return map[type] || "General Feedback";
+}
 
 // Load hymn index once at cold start
 const hymnIndex = JSON.parse(
@@ -143,6 +181,194 @@ exports.hymnChat = onRequest(
       res.status(200).json({ reply, songs });
     } catch (err) {
       console.error("hymnChat error:", err);
+      res.status(500).json({ error: "Something went wrong. Please try again." });
+    }
+  }
+);
+
+exports.feedbackApi = onRequest(
+  { secrets: [GITHUB_TOKEN], cors: true, invoker: "public" },
+  async (req, res) => {
+    res.set("Access-Control-Allow-Origin", "*");
+    res.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.set("Access-Control-Allow-Headers", "Content-Type");
+
+    if (req.method === "OPTIONS") {
+      res.status(204).send("");
+      return;
+    }
+
+    const token = GITHUB_TOKEN.value();
+    if (!token) {
+      res.status(500).json({ error: "Feedback service is not configured yet." });
+      return;
+    }
+
+    const ghHeaders = {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "HolyHymns-Feedback",
+      "Content-Type": "application/json",
+    };
+
+    try {
+      // GET: Look up ticket status and latest developer update comment
+      if (req.method === "GET") {
+        const rawTicket = req.query.ticket || req.path.replace(/^\/+/, "");
+        const ticketNumber = parseInt(String(rawTicket).replace("#", "").trim(), 10);
+        if (!ticketNumber || ticketNumber <= 0) {
+          res.status(400).json({ error: "Please enter a valid ticket number." });
+          return;
+        }
+
+        const issueRes = await fetch(
+          `https://api.github.com/repos/${GH_REPO}/issues/${ticketNumber}`,
+          { headers: ghHeaders }
+        );
+        if (issueRes.status === 404) {
+          res.status(404).json({ error: `Ticket #${ticketNumber} was not found.` });
+          return;
+        }
+        if (!issueRes.ok) {
+          res.status(502).json({ error: "Unable to fetch ticket status right now." });
+          return;
+        }
+
+        const issue = await issueRes.json();
+        const labelNames = Array.isArray(issue.labels)
+          ? issue.labels.map((l) => (typeof l === "string" ? l : l.name))
+          : [];
+
+        // Only expose issues created through the feedback form
+        if (issue.pull_request || !labelNames.includes(FEEDBACK_LABEL)) {
+          res.status(404).json({ error: `Ticket #${ticketNumber} was not found.` });
+          return;
+        }
+
+        let latestUpdate = null;
+        if (issue.comments > 0) {
+          const commentsRes = await fetch(
+            `https://api.github.com/repos/${GH_REPO}/issues/${ticketNumber}/comments?per_page=100`,
+            { headers: ghHeaders }
+          );
+          if (commentsRes.ok) {
+            const comments = await commentsRes.json();
+            if (Array.isArray(comments) && comments.length > 0) {
+              const last = comments[comments.length - 1];
+              latestUpdate = {
+                body: last.body || "",
+                createdAt: last.created_at,
+                author: (last.user && last.user.login) || "Maintainer",
+              };
+            }
+          }
+        }
+
+        const isInProgress = labelNames.some((l) =>
+          /in[- ]?progress|working/i.test(l)
+        );
+        const status =
+          issue.state === "closed"
+            ? "closed"
+            : isInProgress
+            ? "in-progress"
+            : "open";
+
+        res.status(200).json({
+          ticketNumber: issue.number,
+          title: issue.title,
+          status,
+          state: issue.state,
+          createdAt: issue.created_at,
+          closedAt: issue.closed_at || null,
+          labels: labelNames.filter((l) => l !== FEEDBACK_LABEL),
+          latestUpdate,
+        });
+        return;
+      }
+
+      // POST: Create a new GitHub Issue from feedback form
+      if (req.method === "POST") {
+        const body = req.body || {};
+
+        // Silent honeypot drop for bots
+        if (body.honeypot && String(body.honeypot).trim() !== "") {
+          res.status(200).json({ ticketNumber: null, ignored: true });
+          return;
+        }
+
+        const clientIp =
+          (req.headers["x-forwarded-for"] || "").split(",")[0].trim() ||
+          req.ip ||
+          "unknown";
+        if (!checkFeedbackRateLimit(clientIp)) {
+          res.status(429).json({
+            error: "Too many submissions from your device. Please wait a few minutes and try again.",
+          });
+          return;
+        }
+
+        const type = String(body.type || "feedback").trim().toLowerCase();
+        const title = String(body.title || "").trim();
+        const details = String(body.details || "").trim();
+        const source = String(body.source || "Holy Hymns Website").trim().slice(0, 100);
+        const context = String(body.context || "").trim().slice(0, 200);
+
+        if (title.length < 3 || title.length > 150) {
+          res.status(400).json({ error: "Summary must be between 3 and 150 characters." });
+          return;
+        }
+        if (details.length < 10 || details.length > 3000) {
+          res.status(400).json({ error: "Details must be between 10 and 3000 characters." });
+          return;
+        }
+
+        const issueBody = [
+          `**Type:** ${getTypeLabel(type)}`,
+          `**Source:** ${source}`,
+          context ? `**Song / Page Reference:** ${context}` : null,
+          "",
+          "---",
+          "",
+          details,
+        ]
+          .filter((line) => line !== null)
+          .join("\n");
+
+        const createRes = await fetch(
+          `https://api.github.com/repos/${GH_REPO}/issues`,
+          {
+            method: "POST",
+            headers: ghHeaders,
+            body: JSON.stringify({
+              title,
+              body: issueBody,
+              labels: getFeedbackLabels(type),
+            }),
+          }
+        );
+
+        if (!createRes.ok) {
+          const errText = await createRes.text().catch(() => "");
+          console.error("GitHub issue creation failed:", createRes.status, errText);
+          res.status(502).json({ error: "Failed to submit feedback. Please try again later." });
+          return;
+        }
+
+        const created = await createRes.json();
+        res.status(201).json({
+          ticketNumber: created.number,
+          title: created.title,
+          status: "open",
+          createdAt: created.created_at,
+        });
+        return;
+      }
+
+      res.status(405).json({ error: "Method not allowed" });
+    } catch (err) {
+      console.error("feedbackApi error:", err);
       res.status(500).json({ error: "Something went wrong. Please try again." });
     }
   }
